@@ -1,4 +1,8 @@
-# BewlyBewly
+# BewlyBewly · 首页优化版
+
+本分支基于 v0.41.1，提前请求网页推荐，按需补页，加载失败时可手动重试。下方商店链接仍指向原版。
+
+使用 pnpm 9.5.0 运行 `pnpm install --frozen-lockfile` 和 `pnpm build`。停用原版后，在 Chrome 或 Edge 的扩展管理页开启开发者模式，选择「加载已解压的扩展程序」，选中构建生成的 `extension` 目录。可以先从原版的「设置 → 关于」导出设置，在新版同一位置导入。
 
 [English](README.md) | 官话 - 简体中文 | [官話 - 繁体中文](README-cmn_TW.md) | [廣東話](README-jyut.md)
 

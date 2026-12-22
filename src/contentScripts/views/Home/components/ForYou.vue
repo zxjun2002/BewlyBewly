@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { onKeyStroke } from '@vueuse/core'
-import type { Ref } from 'vue'
 
+import VideoCardSkeleton from '~/components/VideoCard/VideoCardSkeleton.vue'
 import { useBewlyApp } from '~/composables/useAppProvider'
 import { FilterType, useFilter } from '~/composables/useFilter'
 import { LanguageType } from '~/enums/appEnums'
 import type { GridLayoutType } from '~/logic'
-import { accessKey, settings } from '~/logic'
+import { accessKey, accessKeyReady, settings } from '~/logic'
 import type { AppForYouResult, Item as AppVideoItem } from '~/models/video/appForYou'
 import { Type as ThreePointV2Type } from '~/models/video/appForYou'
-import type { forYouResult, Item as VideoItem } from '~/models/video/forYou'
+import type { Item as VideoItem } from '~/models/video/forYou'
 import api from '~/utils/api'
 import { TVAppKey } from '~/utils/authProvider'
 import { isVerticalVideo } from '~/utils/uriParse'
+
+import { getWebPage, requestFeed } from '../feed'
 
 const props = defineProps<{
   gridLayout: GridLayoutType
@@ -34,17 +36,6 @@ const appFilterFunc = useFilter(
   [['uri'], ['player_args', 'duration'], ['cover_left_text_1'], ['title'], ['mask', 'avatar', 'text'], ['mask', 'avatar', 'up_id']],
 )
 
-// https://github.com/starknt/BewlyBewly/blob/fad999c2e482095dc3840bb291af53d15ff44130/src/contentScripts/views/Home/components/ForYou.vue#L16
-interface VideoElement {
-  uniqueId: string
-  item?: VideoItem
-}
-
-interface AppVideoElement {
-  uniqueId: string
-  item?: AppVideoItem
-}
-
 const gridClass = computed((): string => {
   if (props.gridLayout === 'adaptive')
     return 'grid-adaptive'
@@ -53,19 +44,15 @@ const gridClass = computed((): string => {
   return 'grid-one-column'
 })
 
-const videoList = ref<VideoElement[]>([])
-const appVideoList = ref<AppVideoElement[]>([])
-const isLoading = ref<boolean>(false)
-const needToLoginFirst = ref<boolean>(false)
-const containerRef = ref<HTMLElement>() as Ref<HTMLElement>
-const refreshIdx = ref<number>(1)
+const videoList = shallowReactive<VideoItem[]>([])
+const appVideoList = shallowReactive<AppVideoItem[]>([])
+const isLoading = ref(false)
+const needToLoginFirst = ref(false)
 const noMoreContent = ref<boolean>(false)
 const { handleReachBottom, handlePageRefresh, haveScrollbar } = useBewlyApp()
 const activatedAppVideo = ref<AppVideoItem | null>()
-const videoCardRef = ref(null)
 const showDislikeDialog = ref<boolean>(false)
 const selectedDislikeReason = ref<number>(1)
-const PAGE_SIZE = 30
 
 onKeyStroke((e: KeyboardEvent) => {
   if (showDislikeDialog.value) {
@@ -93,224 +80,151 @@ onKeyStroke((e: KeyboardEvent) => {
   }
 })
 
-watch(() => settings.value.recommendationMode, () => {
+let generation = 0
+let active = true
+let appIndex = 1
+let webIndex = 1
+const loadFailed = ref(false)
+const needsMore = ref(false)
+const empty = computed(() => !videoList.length && !appVideoList.length)
+
+watch(() => settings.value.recommendationMode, initData)
+
+onMounted(() => {
+  initPageAction()
   initData()
 })
 
-onMounted(() => {
-  // Delay by 0.2 seconds to obtain the `settings.value.recommendationMode` value
-  // otherwise the `settings.value.recommendationMode` value will be undefined
-  // i have no idea to fix that...
-  setTimeout(() => {
-    initData()
-  }, 200)
-
-  initPageAction()
+onDeactivated(() => {
+  active = false
 })
 
 onActivated(() => {
+  if (active)
+    return
+  active = true
   initPageAction()
+  if (isLoading.value)
+    emit('beforeLoading')
 })
 
-async function initData() {
-  videoList.value.length = 0
-  appVideoList.value.length = 0
-  await getData()
-}
+onBeforeUnmount(() => {
+  generation++
+})
 
-async function getData() {
-  emit('beforeLoading')
-  isLoading.value = true
-  try {
-    if (settings.value.recommendationMode === 'web') {
-      await getRecommendVideos()
-    }
-    else {
-      for (let i = 0; i < 3; i++)
-        await getAppRecommendVideos()
-    }
-  }
-  finally {
-    isLoading.value = false
-    emit('afterLoading')
-  }
+function initData() {
+  generation++
+  videoList.length = 0
+  appVideoList.length = 0
+  appIndex = 1
+  needToLoginFirst.value = false
+  noMoreContent.value = false
+  return getData()
 }
 
 function initPageAction() {
-  handleReachBottom.value = async () => {
-    if (isLoading.value)
-      return
-    if (noMoreContent.value)
-      return
-
-    getData()
+  handleReachBottom.value = () => {
+    if (!isLoading.value && !noMoreContent.value && !needToLoginFirst.value && !loadFailed.value && !needsMore.value)
+      return getData()
   }
-
-  handlePageRefresh.value = async () => {
-    if (isLoading.value)
-      return
-
-    initData()
+  handlePageRefresh.value = () => {
+    if (!isLoading.value)
+      return initData()
   }
 }
 
-async function getRecommendVideos() {
+async function getData() {
+  const current = generation
+  const web = settings.value.recommendationMode === 'web'
+  isLoading.value = true
+  loadFailed.value = false
+  needsMore.value = false
+  if (active)
+    emit('beforeLoading')
+
   try {
-    let i = 0
-    if (!filterFunc.value || (videoList.value.length < PAGE_SIZE && filterFunc.value)) {
-      const pendingVideos: VideoElement[] = Array.from({
-        length: videoList.value.length < PAGE_SIZE ? PAGE_SIZE - videoList.value.length : PAGE_SIZE,
-      }, () => ({
-        uniqueId: `unique-id-${(videoList.value.length || 0) + i++})}`,
-      } satisfies VideoElement))
-
-      videoList.value.push(...pendingVideos)
-    }
-
-    const response: forYouResult = await api.video.getRecommendVideos({
-      fresh_idx: refreshIdx.value++,
-      ps: PAGE_SIZE,
-    })
-
-    if (!response.data) {
-      noMoreContent.value = true
-      return
-    }
-
-    if (response.code === 0) {
-      const resData = [] as VideoItem[]
-
-      response.data.item.forEach((item: VideoItem) => {
-        if (!filterFunc.value || filterFunc.value(item))
-          resData.push(item)
-      })
-
-      // when videoList has length property, it means it is the first time to load
-      if (!videoList.value.length) {
-        videoList.value = resData.map(item => ({ uniqueId: `${item.id}`, item }))
-      }
-      else {
-        resData.forEach((item) => {
-          // If the `filterFunc` is unset, indicating that the user hasn't specified the filter,
-          // skep the `findFirstEmptyItemIndex` check to enhance the performance
-          if (!filterFunc.value) {
-            videoList.value.push({
-              uniqueId: `${item.id}`,
-              item,
-            })
-          }
-          else {
-            const findFirstEmptyItemIndex = videoList.value.findIndex(video => !video.item)
-            if (findFirstEmptyItemIndex !== -1) {
-              videoList.value[findFirstEmptyItemIndex] = {
-                uniqueId: `${item.id}`,
-                item,
-              }
-            }
-            else {
-              videoList.value.push({
-                uniqueId: `${item.id}`,
-                item,
-              })
-            }
-          }
-        })
+    // Publish each page immediately. Only fill an undersized viewport, and
+    // stop even if every result is filtered out or the layout isn't ready.
+    for (let page = 0; page < 3; page++) {
+      const added = web ? await loadWebPage(current) : await loadAppPage(current)
+      if (current !== generation || noMoreContent.value || needToLoginFirst.value)
+        return
+      if (added && await haveScrollbar())
+        return
+      if (current !== generation)
+        return
+      if (!active) {
+        needsMore.value = true
+        return
       }
     }
-    else if (response.code === 62011) {
-      needToLoginFirst.value = true
-    }
+    needsMore.value = true
+  }
+  catch {
+    if (current === generation)
+      loadFailed.value = true
   }
   finally {
-    const filledItems = videoList.value.filter(video => video.item)
-    videoList.value = filledItems
-
-    if (!needToLoginFirst.value) {
-      await nextTick()
-      if (!await haveScrollbar() || filledItems.length < PAGE_SIZE || filledItems.length < 1) {
-        getRecommendVideos()
-      }
+    if (current === generation) {
+      isLoading.value = false
+      if (active)
+        emit('afterLoading')
     }
   }
 }
 
-async function getAppRecommendVideos() {
-  try {
-    let i = 0
-    if (!appFilterFunc.value || (appVideoList.value.length < PAGE_SIZE && appFilterFunc.value)) {
-      const pendingVideos: AppVideoElement[] = Array.from({
-        length: appVideoList.value.length < PAGE_SIZE ? PAGE_SIZE - appVideoList.value.length : PAGE_SIZE,
-      }, () => ({
-        uniqueId: `unique-id-${(appVideoList.value.length || 0) + i++})}`,
-      } satisfies AppVideoElement))
-
-      appVideoList.value.push(...pendingVideos)
-    }
-
-    const response: AppForYouResult = await api.video.getAppRecommendVideos({
-      access_key: accessKey.value,
-      s_locale: settings.value.language === LanguageType.Mandarin_TW || settings.value.language === LanguageType.Cantonese ? 'zh-Hant_TW' : 'zh-Hans_CN',
-      c_locate: settings.value.language === LanguageType.Mandarin_TW || settings.value.language === LanguageType.Cantonese ? 'zh-Hant_TW' : 'zh-Hans_CN',
-      appkey: TVAppKey.appkey,
-      idx: appVideoList.value.length > 0 ? appVideoList.value[appVideoList.value.length - 1].item?.idx : 1,
-    })
-
-    if (response.code === 0) {
-      const resData = [] as AppVideoItem[]
-
-      response.data.items.forEach((item: AppVideoItem) => {
-        // Remove banner & ad cards
-        if (!item.card_type.includes('banner') && item.card_type !== 'cm_v1' && (!appFilterFunc.value || appFilterFunc.value(item)))
-          resData.push(item)
-      })
-
-      // when videoList has length property, it means it is the first time to load
-      if (!appVideoList.value.length) {
-        appVideoList.value = resData.map(item => ({ uniqueId: `${item.idx}`, item }))
-      }
-      else {
-        resData.forEach((item) => {
-          // If the `appFilterFunc` is unset, indicating that the user hasn't specified the filter,
-          // skep the `findFirstEmptyItemIndex` check to enhance the performance
-          if (!appFilterFunc.value) {
-            appVideoList.value.push({
-              uniqueId: `${item.idx}`,
-              item,
-            })
-          }
-          else {
-            const findFirstEmptyItemIndex = appVideoList.value.findIndex(video => !video.item)
-            if (findFirstEmptyItemIndex !== -1) {
-              appVideoList.value[findFirstEmptyItemIndex] = {
-                uniqueId: `${item.idx}`,
-                item,
-              }
-            }
-            else {
-              appVideoList.value.push({
-                uniqueId: `${item.idx}`,
-                item,
-              })
-            }
-          }
-        })
-      }
-    }
-    else if (response.code === 62011) {
-      needToLoginFirst.value = true
-    }
+function checkPage(code: number, items: unknown) {
+  if (code === 62011 || code === -101) {
+    needToLoginFirst.value = true
+    return false
   }
-  finally {
-    const filledItems = appVideoList.value.filter(video => video.item)
-    appVideoList.value = filledItems
+  if (code !== 0 || !Array.isArray(items) || (!items.length && empty.value))
+    throw new Error('Invalid recommendation response')
+  noMoreContent.value = items.length === 0
+  return !noMoreContent.value
+}
 
-    if (!needToLoginFirst.value) {
-      await nextTick()
-      if (!await haveScrollbar() || filledItems.length < PAGE_SIZE || filledItems.length < 1) {
-        getAppRecommendVideos()
-      }
-    }
-  }
+async function loadWebPage(current: number) {
+  const response = await getWebPage(webIndex)
+  if (current !== generation || !checkPage(response.code, response.data?.item))
+    return 0
+
+  const items = response.data.item.filter(item =>
+    item?.bvid && item.owner && item.stat && item.pic && (!filterFunc.value || filterFunc.value(item)),
+  )
+  webIndex++
+  videoList.push(...items)
+  return items.length
+}
+
+async function loadAppPage(current: number) {
+  await accessKeyReady
+  if (current !== generation)
+    return 0
+  const locale = settings.value.language === LanguageType.Mandarin_TW || settings.value.language === LanguageType.Cantonese ? 'zh-Hant_TW' : 'zh-Hans_CN'
+  const response: AppForYouResult = await requestFeed(api.video.getAppRecommendVideos({
+    access_key: accessKey.value,
+    s_locale: locale,
+    c_locate: locale,
+    appkey: TVAppKey.appkey,
+    idx: appIndex,
+  }))
+  if (current !== generation || !checkPage(response.code, response.data?.items))
+    return 0
+
+  const raw = response.data.items
+  const items = raw.filter(item =>
+    item?.card_type && !item.card_type.includes('banner') && item.card_type !== 'cm_v1'
+    && item.args && item.uri && item.cover && (!appFilterFunc.value || appFilterFunc.value(item)),
+  )
+  // Advance using the server's last card even if the filter hides it.
+  const next = raw[raw.length - 1]?.idx
+  if (next == null || next === appIndex)
+    noMoreContent.value = true
+  else
+    appIndex = next
+  appVideoList.push(...items)
+  return items.length
 }
 
 function jumpToLoginPage() {
@@ -330,33 +244,36 @@ defineExpose({ initData })
 
     <div
       v-else
-      ref="containerRef"
       m="b-0 t-0" relative w-full h-full
       :class="gridClass"
     >
-      <template v-if="settings.recommendationMode === 'web'">
+      <template v-if="empty && isLoading">
+        <VideoCardSkeleton v-for="i in 10" :key="i" :horizontal="gridLayout !== 'adaptive'" />
+      </template>
+      <template v-else-if="settings.recommendationMode === 'web'">
         <VideoCard
-          v-for="video in videoList"
-          :key="video.uniqueId"
-          :skeleton="!video.item"
+          v-for="(item, index) in videoList"
+          :key="`web-${item.id}-${index}`"
+          v-memo="[item, gridLayout]"
+          :lazy-cover="index >= 10"
           type="rcmd"
-          :video="video.item ? {
-            id: video.item.id,
-            duration: video.item.duration,
-            title: video.item.title,
-            cover: video.item.pic,
+          :video="{
+            id: item.id,
+            duration: item.duration,
+            title: item.title,
+            cover: item.pic,
             author: {
-              name: video.item.owner.name,
-              authorFace: video.item.owner.face,
-              followed: !!video.item.is_followed,
-              mid: video.item.owner.mid,
+              name: item.owner.name,
+              authorFace: item.owner.face,
+              followed: !!item.is_followed,
+              mid: item.owner.mid,
             },
-            view: video.item.stat.view,
-            danmaku: video.item.stat.danmaku,
-            publishedTimestamp: video.item.pubdate,
-            bvid: video.item.bvid,
-            cid: video.item.cid,
-          } : undefined"
+            view: item.stat.view,
+            danmaku: item.stat.danmaku,
+            publishedTimestamp: item.pubdate,
+            bvid: item.bvid,
+            cid: item.cid,
+          }"
           show-preview
           :horizontal="gridLayout !== 'adaptive'"
           more-btn
@@ -364,42 +281,46 @@ defineExpose({ initData })
       </template>
       <template v-else>
         <VideoCard
-          v-for="video in appVideoList"
-          :key="video.uniqueId"
-          ref="videoCardRef"
-          :skeleton="!video.item"
+          v-for="(item, index) in appVideoList"
+          :key="`app-${item.idx}-${index}`"
+          v-memo="[item, gridLayout]"
+          :lazy-cover="index >= 10"
           type="appRcmd"
-          :video="video.item ? {
-            id: video.item.args.aid ?? 0,
-            durationStr: video.item.cover_right_text,
-            title: `${video.item.title}`,
-            cover: `${video.item.cover}`,
+          :video="{
+            id: item.args.aid ?? 0,
+            durationStr: item.cover_right_text,
+            title: `${item.title}`,
+            cover: `${item.cover}`,
             author: {
-              name: video.item?.mask?.avatar.text,
-              authorFace: video.item?.mask?.avatar.cover || video.item?.avatar?.cover,
-              followed: video.item?.bottom_rcmd_reason === '已关注' || video.item?.bottom_rcmd_reason === '已關注',
-              mid: video.item?.mask?.avatar.up_id,
+              name: item.mask?.avatar?.text,
+              authorFace: item.mask?.avatar?.cover || item?.avatar?.cover,
+              followed: item?.bottom_rcmd_reason === '已关注' || item?.bottom_rcmd_reason === '已關注',
+              mid: item.mask?.avatar?.up_id,
             },
-            capsuleText: video.item?.desc?.split('·')[1],
-            bvid: video.item.bvid,
-            viewStr: video.item.cover_left_text_1,
-            danmakuStr: video.item.cover_left_text_2,
-            cid: video.item?.player_args?.cid,
-            goto: video.item?.goto,
-            url: video.item?.goto === 'bangumi' ? video.item.uri : '',
-            type: video.item.card_goto === 'bangumi' ? 'bangumi' : isVerticalVideo(video.item.uri!) ? 'vertical' : 'horizontal',
-            threePointV2: video.item?.three_point_v2,
-          } : undefined"
+            capsuleText: item?.desc?.split('·')[1],
+            bvid: item.bvid,
+            viewStr: item.cover_left_text_1,
+            danmakuStr: item.cover_left_text_2,
+            cid: item?.player_args?.cid,
+            goto: item?.goto,
+            url: item?.goto === 'bangumi' ? item.uri : '',
+            type: item.card_goto === 'bangumi' ? 'bangumi' : isVerticalVideo(item.uri!) ? 'vertical' : 'horizontal',
+            threePointV2: item?.three_point_v2,
+          }"
           show-preview
           :horizontal="gridLayout !== 'adaptive'"
           more-btn
         />
-        <!-- :more-options="video.three_point_v2" -->
       </template>
     </div>
 
     <Loading v-show="isLoading" />
-    <!-- no more content -->
+    <div v-if="loadFailed || needsMore" flex="~ col items-center gap-3" p-4 role="status">
+      <span v-if="loadFailed">{{ $t('common.feed_error') }}</span>
+      <Button type="primary" @click="!isLoading && getData()">
+        {{ $t(loadFailed ? 'common.retry' : 'common.view_all') }}
+      </Button>
+    </div>
     <Empty v-if="noMoreContent" class="pb-4" :description="$t('common.no_more_content')" />
   </div>
 </template>

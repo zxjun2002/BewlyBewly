@@ -5,7 +5,7 @@ import { createApp } from 'vue'
 
 import { useDark } from '~/composables/useDark'
 import { BEWLY_MOUNTED } from '~/constants/globalEvents'
-import { settings } from '~/logic'
+import { settings, settingsReady } from '~/logic'
 import { setupApp } from '~/logic/common-setup'
 import RESET_BEWLY_CSS from '~/styles/reset.css?raw'
 import { runWhenIdle } from '~/utils/lazyLoad'
@@ -14,6 +14,7 @@ import { SVG_ICONS } from '~/utils/svgIcons'
 
 import { version } from '../../package.json'
 import App from './views/App.vue'
+import { preloadHomeFeed } from './views/Home/feed'
 
 const isFirefox: boolean = /Firefox/i.test(navigator.userAgent)
 
@@ -166,7 +167,14 @@ window.addEventListener(BEWLY_MOUNTED, () => {
 // see: https://github.com/BewlyBewly/BewlyBewly/issues/967
 const removeOriginalTopBar = injectCSS(`.bili-header, #biliMainHeader { visibility: hidden !important; }`)
 
+const customHomeCandidate = isHomePage() && !isInIframe()
+if (customHomeCandidate)
+  void settingsReady.then(() => preloadHomeFeed(settings.value, location.search))
+
 async function onDOMLoaded() {
+  if (customHomeCandidate)
+    await settingsReady
+
   let originalTopBar: HTMLElement | null = null
 
   const changeHomePage = !isInIframe() && !settings.value.useOriginalBilibiliHomepage && isHomePage()
@@ -270,12 +278,23 @@ function injectApp() {
   shadowDOM.appendChild(styleEl)
   shadowDOM.appendChild(root)
   container.style.opacity = '0'
-  container.style.transition = 'opacity 0.5s'
+  const customHome = customHomeCandidate && !settings.value.useOriginalBilibiliHomepage
+  container.style.transition = customHome ? 'opacity 0.15s' : 'opacity 0.5s'
   styleEl.onload = () => {
+    if (customHome) {
+      container.style.opacity = '1'
+      return
+    }
     // To prevent abrupt style transitions caused by sudden style changes
     setTimeout(() => {
       container.style.opacity = '1'
     }, 500)
+  }
+
+  if (customHome) {
+    styleEl.onerror = () => {
+      container.style.opacity = '1'
+    }
   }
 
   // startShadowDOMStyleInjection()

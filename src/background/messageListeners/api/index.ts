@@ -39,11 +39,9 @@ const FullAPI = Object.assign({}, ...API_COLLECTION)
 const handleMessage = apiListenerFactory(FullAPI)
 
 export function setupApiMsgLstnrs() {
-  browser.runtime.onConnect.removeListener(handleConnect)
-  browser.runtime.onConnect.addListener(handleConnect)
-}
-
-function handleConnect() {
-  browser.runtime.onMessage.removeListener(handleMessage)
-  browser.runtime.onMessage.addListener(handleMessage)
+  // Register synchronously so the first message can wake a suspended MV3 worker.
+  browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.contentScriptQuery && Object.prototype.hasOwnProperty.call(FullAPI, message.contentScriptQuery))
+      return handleMessage(message, sender, sendResponse)
+  })
 }

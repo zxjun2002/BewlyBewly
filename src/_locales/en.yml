@@ -1,4 +1,6 @@
 common:
+  feed_error: Could not load recommendations
+  retry: Retry
   view_all: View ALL
   play_all: Play ALL
   loading: Loading...

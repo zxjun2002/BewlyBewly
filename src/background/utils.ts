@@ -44,6 +44,7 @@ interface _FETCH {
 }
 
 interface API {
+  timeoutMs?: number
   url: string
   _fetch: _FETCH
   params?: {
@@ -122,6 +123,7 @@ function doRequest(message: Message, api: API, sendResponse?: Function, cookies?
     // fetch and after handle
     let baseFunc = fetch(url, {
       ...fetchOpt,
+      signal: api.timeoutMs ? AbortSignal.timeout(api.timeoutMs) : undefined,
     })
     afterHandle.forEach((func) => {
       if (func.name === sendResponseHandler.name && sendResponse)

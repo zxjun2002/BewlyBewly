@@ -30,6 +30,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 interface Props {
   skeleton?: boolean
+  lazyCover?: boolean
   video?: Video
   /** rcmd: recommend video; appRcmd: app recommend video; bangumi: bangumi video; common: common video */
   type?: 'rcmd' | 'appRcmd' | 'bangumi' | 'common'
@@ -274,7 +275,7 @@ provide('getVideoType', () => props.type!)
             <!-- Video cover -->
             <Picture
               :src="`${removeHttpFromUrl(video.cover)}@672w_378h_1c_!web-home-common-cover`"
-              loading="eager"
+              :loading="lazyCover ? 'lazy' : 'eager'"
               w="full" max-w-full align-middle aspect-video object-cover
               rounded="$bew-radius"
             />

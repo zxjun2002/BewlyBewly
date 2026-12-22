@@ -1,10 +1,10 @@
-import { useStorageLocal } from '~/composables/useStorageLocal'
+import { useStartupStorage, useStorageLocal } from '~/composables/useStorageLocal'
 import type { wallpaperItem } from '~/constants/imgs'
 import type { HomeSubPage } from '~/contentScripts/views/Home/types'
 import type { AppPage } from '~/enums/appEnums'
 
 export const storageDemo = useStorageLocal('webext-demo', 'Storage Demo')
-export const accessKey = useStorageLocal('accessKey', '')
+export const { value: accessKey, ready: accessKeyReady } = useStartupStorage('accessKey', '')
 
 export interface Settings {
   touchScreenOptimization: boolean
@@ -215,7 +215,7 @@ export const originalSettings: Settings = {
   useOriginalBilibiliHomepage: false,
 }
 
-export const settings = useStorageLocal('settings', ref<Settings>(originalSettings), { mergeDefaults: true })
+export const { value: settings, ready: settingsReady } = useStartupStorage('settings', originalSettings, { mergeDefaults: true })
 
 export type GridLayoutType = 'adaptive' | 'twoColumns' | 'oneColumn'
 

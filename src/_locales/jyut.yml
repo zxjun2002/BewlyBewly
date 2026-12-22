@@ -1,4 +1,6 @@
 common:
+  feed_error: 載入推薦失敗
+  retry: 重新載入
   view_all: 睇晒佢哋
   play_all: 播晒佢哋
   loading: 撈緊...

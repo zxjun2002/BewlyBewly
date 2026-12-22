@@ -1,5 +1,7 @@
 # BewlyBewly
 
+> Personal fork of v0.41.1 with earlier homepage recommendations, bounded pagination and a retry button. Store links below point to the original extension. See the [local build instructions](README-cmn_CN.md).
+
 English | [官话 - 简体中文](README-cmn_CN.md) | [官話 - 繁體中文](README-cmn_TW.md) | [廣東話](README-jyut.md)
 
 <p align="center" style="margin-bottom: 0px !important;">

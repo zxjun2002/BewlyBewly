@@ -3,6 +3,7 @@ import { AHS } from '../../utils'
 
 const API_VIDEO = {
   getRecommendVideos: {
+    timeoutMs: 8000,
     url: 'https://api.bilibili.com/x/web-interface/index/top/feed/rcmd',
     _fetch: {
       method: 'get',
@@ -17,6 +18,7 @@ const API_VIDEO = {
     afterHandle: AHS.J_D,
   },
   getAppRecommendVideos: {
+    timeoutMs: 8000,
     url: 'https://app.bilibili.com/x/v2/feed/index',
     _fetch: {
       method: 'get',
