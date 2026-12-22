@@ -1,59 +1,117 @@
-name: Release
-
-permissions:
-  contents: write
-  id-token: write
+name: Home release
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'scripts/**'
+      - '*.ts'
+      - '*.config.*'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.npmrc'
+      - '.github/workflows/release-it.yml'
   workflow_dispatch:
-    inputs:
-      increment:
-        required: true
-        default: patch
-        type: choice
-        options:
-          - major
-          - minor
-          - patch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: home-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.pack.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          token: ${{ secrets.RELEASE_TOKEN }}
-
-      - name: Git config
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run typecheck
+      - run: pnpm exec vitest run
+      - run: pnpm run build
+      - name: Package Chrome and Edge extension
+        id: pack
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-      - name: Set node
-        uses: actions/setup-node@v4
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          echo "tag=v${version}-home.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          cp LICENSE extension/
+          cd extension
+          node --input-type=commonjs <<'NODE'
+          const fs = require('node:fs')
+          const manifest = require('./manifest.json')
+          manifest.version += '.' + process.env.GITHUB_RUN_NUMBER
+          for (const file of [
+            manifest.background.service_worker,
+            ...manifest.content_scripts.flatMap(s => [...s.js, ...(s.css || [])]),
+            ...manifest.declarative_net_request.rule_resources.map(r => r.path),
+            ...Object.values(manifest.icons),
+          ]) {
+            if (!fs.statSync(file).size) throw new Error(file)
+          }
+          fs.writeFileSync('manifest.json', JSON.stringify(manifest, null, 2))
+          NODE
+          zip -qr ../BewlyBewly-Home-Chromium.zip manifest.json LICENSE assets dist
+          unzip -tq ../BewlyBewly-Home-Chromium.zip
+      - uses: actions/upload-artifact@v4
         with:
-          node-version: lts/*
-          registry-url: 'https://registry.npmjs.org'
+          name: home-chromium
+          path: BewlyBewly-Home-Chromium.zip
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v3
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          run_install: |
-            - args: [--frozen-lockfile]
-
-      - name: Release
-        run: npx release-it ${{ inputs.increment }} --verbose
+          name: home-chromium
+      - name: Publish GitHub Release
         env:
-          GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-          CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
-          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
-          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
-          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
-          FIREFOX_EXTENSION_ID: ${{ secrets.FIREFOX_EXTENSION_ID }}
-          FIREFOX_JWT_ISSUER: ${{ secrets.FIREFOX_JWT_ISSUER }}
-          FIREFOX_JWT_SECRET: ${{ secrets.FIREFOX_JWT_SECRET }}
-          EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}
-          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
-          EDGE_CLIENT_SECRET: ${{ secrets.EDGE_CLIENT_SECRET }}
-          EDGE_ACCESS_TOKEN_URL: ${{ secrets.EDGE_ACCESS_TOKEN_URL }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          file=BewlyBewly-Home-Chromium.zip
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+            exit 0
+          fi
+          cat > notes.md <<EOF
+          [下载 Chrome / Edge 扩展包](https://github.com/$GH_REPO/releases/download/$TAG/$file)
+
+          这个个人分支优化了 B 站首页推荐列表的加载。首屏封面优先加载，失败时可以手动重试。
+
+          ## 首次安装
+
+          1. 下载 **$file** 并解压到固定文件夹。GitHub 自动生成的 Source code 压缩包仅供查看源码。
+          2. 如已安装原版，先在「设置 → 关于」导出配置，再停用原版。
+          3. 打开 chrome://extensions/ 或 edge://extensions/，开启开发者模式，选择「加载已解压的扩展程序」，选中包含 manifest.json 的文件夹。
+          4. 刷新 B 站首页，按需导入配置。请保留解压后的文件夹。
+
+          ## 手动更新
+
+          [下载最新版](https://github.com/$GH_REPO/releases/latest/download/$file)，解压覆盖原文件夹，在扩展管理页点击「重新加载」。
+
+          SHA-256 \`$(sha256sum "$file" | cut -d " " -f 1)\`
+          EOF
+          gh release create "$TAG" "$file" --target "$GITHUB_SHA" --latest \
+            --title "BewlyBewly 首页优化版 · $TAG" --notes-file notes.md
