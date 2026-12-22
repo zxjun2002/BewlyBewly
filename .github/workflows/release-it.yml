@@ -93,6 +93,8 @@ jobs:
           file=BewlyBewly-Home-Chromium.zip
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists."
+            gh release download "$TAG" --pattern "$file" --dir verified
+            unzip -tq "verified/$file"
             exit 0
           fi
           cat > notes.md <<EOF
@@ -115,3 +117,6 @@ jobs:
           EOF
           gh release create "$TAG" "$file" --target "$GITHUB_SHA" --latest \
             --title "BewlyBewly 首页优化版 · $TAG" --notes-file notes.md
+          gh release download "$TAG" --pattern "$file" --dir verified
+          cmp "$file" "verified/$file"
+          echo "[Download $TAG](https://github.com/$GH_REPO/releases/download/$TAG/$file)" >> "$GITHUB_STEP_SUMMARY"
