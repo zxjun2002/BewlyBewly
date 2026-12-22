@@ -9,10 +9,9 @@ on:
       - 'scripts/**'
       - '*.ts'
       - '*.config.*'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - '.npmrc'
-      - '.github/workflows/release-it.yml'
+      - package.json
+      - pnpm-lock.yaml
+      - .npmrc
   workflow_dispatch:
 
 permissions:
@@ -39,6 +38,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run lint
       - run: pnpm run typecheck
       - run: pnpm exec vitest run
       - run: pnpm run build
